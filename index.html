@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which AI Made This Image?</title>
+<meta name="description" content="Tracing generated images back to the model that made them, with a local estimate of the real-image manifold.">
+<style>
+:root{--ink:#1c1e21;--mut:#5f6368;--line:#e2e5ea;--blue:#1f5fae;--soft:#f4f6fa}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:18px/1.68 Georgia,"Times New Roman",serif}
+main{max-width:740px;margin:0 auto;padding:48px 20px 80px}
+h1{font-size:2.3em;line-height:1.15;margin:0 0 .35em}
+h2{font-size:1.5em;margin:2.2em 0 .5em;line-height:1.25}
+h3{font-size:1.14em;margin:1.8em 0 .4em}
+.sub{font-size:1.15em;color:var(--mut);margin:0 0 1em}
+.by{color:var(--mut);font-size:.88em;border-bottom:1px solid var(--line);padding-bottom:1.4em;margin-bottom:1.8em}
+a{color:var(--blue)}
+figure{margin:2em 0}
+figure img{display:block;width:100%;height:auto}
+figure.narrow img{max-width:480px;margin:0 auto}
+figcaption{color:var(--mut);font-size:.82em;line-height:1.5;margin-top:.7em}
+.eq{text-align:center;font-size:1.15em;margin:1.1em 0;overflow-x:auto}
+.box{background:var(--soft);border-radius:8px;padding:.9em 1.2em;margin:1.6em 0}
+.box p{margin:.4em 0}
+.wide{overflow-x:auto;margin:1.6em 0}
+table{border-collapse:collapse;width:100%;font-size:.84em;font-variant-numeric:tabular-nums;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+th,td{padding:.42em .6em;text-align:center;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+thead tr:last-child th{border-bottom:1px solid var(--ink)}
+th{font-weight:normal}
+tr.sum td{border-top:1px solid var(--ink)}
+.b{font-weight:bold}
+td.wrap{white-space:normal;text-align:left}
+#toy{border:1px solid var(--line);border-radius:8px;padding:14px}
+#toy canvas{width:100%;height:auto;display:block}
+#toy .ctl{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:.85em}
+#toy input{flex:1;min-width:140px}
+#toy button{font:inherit;padding:.2em .8em;cursor:pointer}
+ol.refs{font-size:.84em;line-height:1.5;padding-left:1.6em}
+ol.refs li{margin:.35em 0}
+@media print{#toy .ctl{display:none}figure,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Which AI Made This Image?</h1>
+<p class="sub">Every image generator leaves small traces behind. Measuring them against a neighborhood of real images, instead of a single one, makes them easier to read.</p>
+<p class="by">Hongyan Wei &middot; November 2026 &middot; Final project, Deep Representation Learning</p>
+
+<p>Look at the five rows below. One row holds real photographs. Each of the other four was produced by a different AI model. If the labels were hidden, could you tell which is which?</p>
+
+<figure>
+<img src="images/samples.png" alt="Five rows of small images: real CIFAR-10 photos, then images from DDGAN, StyleGAN2, NVAE and DDPM.">
+<figcaption><b>Figure 1.</b> Randomly drawn test images, not hand-picked. The images are 32 &times; 32 pixels, from the CIFAR-10 world of cars, birds, ships and animals.</figcaption>
+</figure>
+
+<p>Most of us would struggle. This post shows how a computer can do it, and how a small change to a recent method, <a href="https://arxiv.org/abs/2402.10401">ManiFPT</a> [1], cuts its errors by 55% in our test.</p>
+
+<h2 id="problem">1. The problem: not only &ldquo;is it fake?&rdquo; but &ldquo;who made it?&rdquo;</h2>
+
+<p>Modern generators produce images that people easily mistake for photographs. That creates a practical question for journalists, courts and artists. A detector that answers &ldquo;real or fake&rdquo; is useful, but knowing <em>which model</em> made an image tells you more. It can help trace the origin of misinformation, check authenticity, and support copyright claims.</p>
+
+<p>This harder question is called <b>model attribution</b>. The task is simple to state:</p>
+
+<div class="box">
+<p><b>Input:</b> one image.</p>
+<p><b>Output:</b> a probability for each possible source. Here the sources are <em>Real, DDGAN, StyleGAN2, NVAE</em> and <em>DDPM</em>. The answer &ldquo;Real&rdquo; means the image was not generated. Any other answer means it is fake and names the generator.</p>
+</div>
+
+<h3>A one-minute tour of the generators</h3>
+<p>Our four generators work in quite different ways, which is why they may leave different traces:</p>
+<ul>
+<li><b>GAN</b> (StyleGAN2 [9]). Two networks compete. A forger draws images, a critic tries to catch them, and both improve.</li>
+<li><b>VAE</b> (NVAE [10]). A network compresses images into a short code and learns to rebuild them. New codes give new images.</li>
+<li><b>Diffusion model</b> (DDPM [11]). It starts with pure noise and removes a little of it at a time, here in 1,000 steps.</li>
+<li><b>Hybrid</b> (DDGAN [8]). It follows the diffusion idea, but a GAN makes each step so powerful that only a few are needed.</li>
+</ul>
+
+<h2 id="related">2. Related work: four ways to find a fingerprint</h2>
+
+<h3>Frequency and statistics</h3>
+<p>Generators build large images from small ones by <em>upsampling</em>. Durall et al. [2] showed that this step distorts the frequency content of an image, especially the fine detail. These cues are easy to compute and explain. However, they were mostly used for real-versus-fake decisions, and common edits such as compression or resizing can weaken them.</p>
+
+<h3>Learned features</h3>
+<p>Instead of designing cues by hand, we can let a neural network find them. Yu et al. [3] showed that GANs leave stable, distinct fingerprints that a network can learn, which moved the field from detection toward attribution. Wang et al. [4] found that a classifier trained on images from one generator can often detect images from others, which suggests that generators share common flaws. The weakness is generalization: performance can drop on unfamiliar data or new kinds of models.</p>
+
+<h3>Active fingerprinting</h3>
+<p>Another option is to mark images <em>while they are being made</em>. Tree-Ring watermarks [5] hide a pattern in the starting noise of a diffusion model. WOUAF [6] slightly changes the model&rsquo;s weights for each user, so that every image carries a user signature. These marks can be reliable, but the model&rsquo;s owner has to cooperate.</p>
+
+<h3>Manifold-based attribution</h3>
+<p>The fourth family, and our starting point, is ManiFPT by Song et al. [1]. It gives a clear definition of a fingerprint. To understand it we need one idea: the <b>manifold</b>.</p>
+
+<p>Think of all possible 32 &times; 32 images. Almost all of them are meaningless static. Pictures that look like real photos occupy only a thin, curved region in this huge space, like a sheet of paper floating in a room. That sheet is the <em>real-image manifold</em>. A perfect generator would always land on the sheet. A real generator lands slightly off it, and the <em>way</em> it misses is characteristic of that generator.</p>
+
+<p>ManiFPT calls the miss of one image its <b>artifact</b>, and the collection of a generator&rsquo;s artifacts its <b>fingerprint</b>. A classifier is then trained on artifacts. The paper tests several ways to represent an image, such as pixels, frequencies and features from pretrained networks. <b>All our experiments use the pixel (RGB) version.</b></p>
+
+<h3>What is different in our project</h3>
+<p>ManiFPT needs the point on the manifold closest to the image. Nobody has the manifold itself, only a collection of real photos, so the method uses the <em>single nearest real photo</em>. We question that step and replace it with a local estimate from several photos. The rest of the method stays the same, so any difference in results comes from this one choice.</p>
+
+<h2 id="method">3. Our approach: ask the neighborhood, not one neighbor</h2>
+
+<h3>Why one neighbor is a noisy reference</h3>
+<p>Let <i>x</i> be an image and <i>x</i>* its nearest real image. ManiFPT&rsquo;s artifact is</p>
+<p class="eq"><i>a</i> = <i>x</i> &minus; <i>x</i>*</p>
+<p>But <i>x</i>* is a particular photo with its own pose, color and background. When we subtract it, its private content leaks into the artifact. We wanted to know how the <em>generator</em> missed the manifold, and we also get &ldquo;this neighbor happened to contain an ostrich&rdquo;.</p>
+
+<figure class="narrow">
+<img src="images/concept.png" alt="Two sketches of a curved band of real images. With one nearest image the artifact arrow is tilted; with the mean of eight the arrow is closer to the true direction.">
+<figcaption><b>Figure 2.</b> The idea in two dimensions (an illustration, not data). (a) A single nearest image tilts the artifact away from the true off-manifold direction. (b) The mean of several neighbors is a steadier reference.</figcaption>
+</figure>
+
+<h3>The change</h3>
+<p>We find the <i>k</i> nearest real images <i>r</i><sub>1</sub>, &hellip;, <i>r<sub>k</sub></i>, average them, and measure the artifact from that average:</p>
+<p class="eq"><i>x</i>*<sub>LM</sub> = <sup>1</sup>&frasl;<sub><i>k</i></sub> ( <i>r</i><sub>1</sub> + <i>r</i><sub>2</sub> + &hellip; + <i>r<sub>k</sub></i> ), &nbsp;&nbsp; <i>a</i><sub>LM</sub> = <i>x</i> &minus; <i>x</i>*<sub>LM</sub></p>
+<p>LM stands for <em>local manifold</em>. We use <i>k</i> = 8. With <i>k</i> = 1 we get ManiFPT back. The intuition is the same as asking eight people for directions instead of one: their individual quirks tend to cancel out.</p>
+
+<h3>Try it</h3>
+<p>In this toy world the manifold is a curve, and real images (gray) scatter around it. The black point is a generated image. Move the slider and see how the estimated artifact (blue) compares with the true one (green, dashed).</p>
+<div id="toy">
+<canvas id="cv" width="1400" height="700" aria-label="Interactive toy: real points around a curve, a generated point above it, and the estimated artifact for k neighbors"></canvas>
+<div class="ctl"><label for="k">k = <b id="kv">1</b></label><input id="k" type="range" min="1" max="24" value="1"><button id="re" type="button">New random points</button></div>
+<p style="font-size:.85em;margin:.6em 0 0">Angle error here: <b id="now"></b>. Average over 400 random worlds with this <i>k</i>: <b id="avg"></b>.</p>
+</div>
+<p style="font-size:.85em;color:var(--mut)">On average, a few neighbors reduce the error, but too many make it grow again, because far-away points no longer describe the local shape of the curve. This is a toy that only illustrates the intuition. Real images live in 3,072 dimensions, so whether the idea helps there has to be tested.</p>
+
+<h3>Step by step on real data</h3>
+<figure>
+<img src="images/pipeline.png" alt="Pipeline for two test images: input, eight nearest real images, their average, the artifact, ResNet-50, and output probabilities.">
+<figcaption><b>Figure 3.</b> Two test images passing through our trained model (seed 0). Both examples were drawn from correctly classified images, and the probabilities are the model&rsquo;s real output.</figcaption>
+</figure>
+<ol>
+<li><b>Search.</b> For the input image, find the 8 closest images among 35,000 real training images, using exact pixel (L2) distance. A real training image is never allowed to pick itself.</li>
+<li><b>Average.</b> Their mean is the local manifold point. It looks blurry because only what the neighbors share survives.</li>
+<li><b>Subtract.</b> Image minus average gives the artifact.</li>
+<li><b>Classify.</b> A ResNet-50 [12] reads the artifact and outputs a probability for each of the five sources.</li>
+</ol>
+
+<h3>What the two artifacts look like</h3>
+<figure>
+<img src="images/artifacts.png" alt="For StyleGAN2, NVAE and DDPM images: the image, its nearest real image, the ManiFPT artifact, the mean of eight real images, and our artifact.">
+<figcaption><b>Figure 4.</b> Randomly drawn test images. Artifacts are shown with higher contrast, and gray means zero. In the third column you can see the nearest photo &ldquo;ghosting&rdquo; into the artifact. Our artifact (last column) has less ghosting, but it also looks more like the image itself. We return to this in the limitations.</figcaption>
+</figure>
+
+<h3>Assumptions and design choices</h3>
+<ul>
+<li>We have a set of real images from the same domain as the images we test.</li>
+<li>Every generator we want to name was seen during training (a <em>closed-set</em> problem).</li>
+<li>Averaging is the simplest local estimate of the manifold. It ignores curvature and weighs all neighbors equally.</li>
+<li>We chose <i>k</i> = 8 using validation images in a short pilot, before looking at any test result.</li>
+</ul>
+
+<h2 id="experiments">4. Experiments</h2>
+
+<h3>Data and setup</h3>
+<p>The real images are the 50,000 CIFAR-10 [7] training images. We generated the fake ones with publicly available pretrained models: 100,000 each from DDGAN, StyleGAN2 (the class-conditional StyleGAN2-ADA version) and NVAE. DDPM is slow to sample, so it has 25,000.</p>
+
+<div class="wide"><table>
+<thead><tr><th>Source</th><th>Type</th><th>Train</th><th>Validation</th><th>Test</th></tr></thead>
+<tbody>
+<tr><td>Real (CIFAR-10)</td><td>photos</td><td>35,000</td><td>10,000</td><td>5,000</td></tr>
+<tr><td>DDGAN</td><td>diffusion + GAN</td><td>70,000</td><td>20,000</td><td>10,000</td></tr>
+<tr><td>StyleGAN2</td><td>GAN</td><td>70,000</td><td>20,000</td><td>10,000</td></tr>
+<tr><td>NVAE</td><td>VAE</td><td>70,000</td><td>20,000</td><td>10,000</td></tr>
+<tr><td>DDPM</td><td>diffusion</td><td>17,500</td><td>5,000</td><td>2,500</td></tr>
+<tr class="sum b"><td>Total</td><td></td><td>262,500</td><td>75,000</td><td>37,500</td></tr>
+</tbody></table></div>
+
+<p>Both methods share the same images, splits, real reference set and training recipe: an ImageNet-pretrained ResNet-50 adapted to small images, trained for 20 epochs with SGD, learning rate 0.05 and batch size 256. Validation accuracy picks the best epoch. Each trained model is then evaluated once on the test images. We repeat everything with three random seeds and report mean &plusmn; standard deviation.</p>
+
+<p>No official ManiFPT code was available to us, so our ManiFPT is an <b>independent reimplementation</b> of its RGB version, and some training details are our own choices. The paper uses a larger benchmark with 13 generators, so our numbers cannot be compared with those in the paper. What can be compared are the two methods inside our own experiment.</p>
+
+<div class="box">
+<p><b>Two metrics.</b> <em>Accuracy</em> for a source is the share of its test images that were classified correctly (also called recall). <em>F1</em> also penalizes false alarms, meaning images from other sources that were wrongly given this label. Overall F1 (&ldquo;macro-F1&rdquo;) averages the five sources equally, so the small DDPM class counts as much as the large ones.</p>
+</div>
+
+<h3>Experiment 1: does the local manifold help?</h3>
+<p><b>What we did.</b> We trained both methods on all five sources.<br><b>Why.</b> This is the central question of the project.</p>
+
+<div class="wide"><table>
+<thead>
+<tr><th></th><th colspan="2">Accuracy (%)</th><th colspan="2">F1 (%)</th></tr>
+<tr><th>Source</th><th>ManiFPT</th><th>Ours (k = 8)</th><th>ManiFPT</th><th>Ours (k = 8)</th></tr>
+</thead>
+<tbody>
+<tr><td>Real</td><td>94.73 &plusmn; 0.89</td><td class="b">97.23 &plusmn; 0.39</td><td>87.18 &plusmn; 1.35</td><td class="b">93.52 &plusmn; 0.17</td></tr>
+<tr><td>DDGAN</td><td>98.50 &plusmn; 0.36</td><td class="b">99.81 &plusmn; 0.05</td><td>98.50 &plusmn; 0.04</td><td class="b">99.63 &plusmn; 0.14</td></tr>
+<tr><td>StyleGAN2</td><td>99.21 &plusmn; 0.04</td><td class="b">99.82 &plusmn; 0.04</td><td>99.36 &plusmn; 0.05</td><td class="b">99.85 &plusmn; 0.03</td></tr>
+<tr><td>NVAE</td><td>99.11 &plusmn; 0.30</td><td class="b">99.95 &plusmn; 0.03</td><td>99.30 &plusmn; 0.15</td><td class="b">99.92 &plusmn; 0.04</td></tr>
+<tr><td>DDPM</td><td>58.04 &plusmn; 6.20</td><td class="b">77.89 &plusmn; 0.92</td><td>68.94 &plusmn; 4.52</td><td class="b">85.24 &plusmn; 0.50</td></tr>
+<tr class="sum"><td class="b">Overall</td><td>95.65 &plusmn; 0.48</td><td class="b">98.04 &plusmn; 0.03</td><td>90.65 &plusmn; 1.22</td><td class="b">95.63 &plusmn; 0.10</td></tr>
+</tbody></table></div>
+
+<figure>
+<img src="images/results.png" alt="Dot plot of test accuracy per source for ManiFPT and our method. Ours is higher for every source, with the largest gap for DDPM.">
+<figcaption><b>Figure 5.</b> Accuracy for each source (mean of three seeds). The largest gain is on DDPM, the hardest source.</figcaption>
+</figure>
+
+<p><b>What we learned.</b> Accuracy and F1 rise for every source. The overall error drops from 4.35% to 1.96%, which is 55% fewer mistakes. The results also vary less between seeds: the spread of overall accuracy falls from 0.48 to 0.03.</p>
+
+<h3>Experiment 2: where do the remaining mistakes happen?</h3>
+<p><b>What we did.</b> We counted which sources get confused with which.<br><b>Why.</b> One accuracy number hides the pattern.</p>
+<figure>
+<img src="images/confusion.png" alt="Confusion matrices for ManiFPT and our method. DDPM images mistaken for real fall from 36.2 to 22.5 percent.">
+<figcaption><b>Figure 6.</b> Confusion matrices (seed 0). Each row shows where the images of one true source ended up, in percent.</figcaption>
+</figure>
+<p><b>What we learned.</b> The sources other than Real and DDPM are nearly solved. For our method, 671 of 740 mistakes (seed 0) are between Real and DDPM. Mostly, DDPM images pass as real: 36.2% for ManiFPT and 22.5% for ours. One explanation would be that DDPM images lie closer to the real manifold, but DDPM is also our smallest class, so this experiment cannot separate the two causes.</p>
+
+<h3>Experiment 3: can we see the fingerprints?</h3>
+<p><b>What we did.</b> We used t-SNE [13], which draws high-dimensional points in 2-D while trying to keep neighbors together, on 10,000 test images.<br><b>Why.</b> To check visually whether the sources form separate groups.</p>
+<figure>
+<img src="images/tsne.png" alt="Four t-SNE maps. Untrained artifacts are mixed; trained embeddings form clusters, with less Real and DDPM overlap for our method.">
+<figcaption><b>Figure 7.</b> Top: the artifacts themselves. Bottom: the features learned by each trained network (seed 0). The 5-NN accuracy describes the 2-D map only, and 20% would be chance.</figcaption>
+</figure>
+<p><b>What we learned.</b> The artifacts alone look like one mixed cloud, so a trained network is needed to read them. After training, clear groups appear. For ManiFPT, Real and DDPM overlap heavily. For our method they still touch but overlap less, in line with the confusion matrices. t-SNE is only a visual aid and can distort distances.</p>
+
+<h3>Experiment 4: how many neighbors?</h3>
+<p><b>What we did.</b> We varied <i>k</i> on a smaller benchmark with three sources (Real, DDGAN, StyleGAN2; 25,000 test images).<br><b>Why.</b> To see whether the gain depends on one lucky choice of <i>k</i>.</p>
+<figure class="narrow">
+<img src="images/k.png" alt="Bar chart of test error: 0.95 for k=1, 0.28 for k=4, 0.16 for k=8, 0.11 for k=16.">
+<figcaption><b>Figure 8.</b> Test error on the three-source subset (mean &plusmn; std, three seeds). Lower is better.</figcaption>
+</figure>
+<p><b>What we learned.</b> Every <i>k</i> above 1 beats the single neighbor, and most of the gain arrives by <i>k</i> = 4. The result for <i>k</i> = 16 is slightly better than for <i>k</i> = 8, but we kept 8 because it was fixed before we saw test results; 16 was added later as a sensitivity check.</p>
+
+<h3>Experiment 5: does direction information help?</h3>
+<p><b>What we did.</b> An artifact is an arrow, so it has a direction. We computed the average direction of each source on the training images, measured how similar each artifact&rsquo;s direction is to each average, and gave these similarities to the classifier as extra inputs. This also used the three-source subset.<br><b>Why.</b> If each generator misses the manifold in its own typical direction, this hint should help.</p>
+<div class="wide"><table>
+<thead><tr><th>Reference point</th><th>Without direction</th><th>With direction</th></tr></thead>
+<tbody>
+<tr><td>Nearest real image (ManiFPT)</td><td>99.05 &plusmn; 0.04</td><td>99.02 &plusmn; 0.02</td></tr>
+<tr><td>Local manifold, k = 8 (ours)</td><td>99.84 &plusmn; 0.04</td><td>99.86 &plusmn; 0.01</td></tr>
+</tbody></table></div>
+<p><b>What we learned.</b> It made no measurable difference. The reference point matters and this direction feature does not. A negative result is still useful, because it tells us to keep the simpler method.</p>
+
+<h2 id="conclusion">5. Conclusion</h2>
+<p>ManiFPT describes a generator&rsquo;s fingerprint as the way its images miss the manifold of real images. We changed one step: the reference is the average of the 8 nearest real images instead of the single nearest one. On five sources, accuracy rose from 95.65% to 98.04%, with the largest gain on the hardest generator, DDPM (58.0% to 77.9%).</p>
+
+<h3>Limitations</h3>
+<ul>
+<li><b>Scope of the claim.</b> We compare two artifact-based methods. We do not claim that artifacts are the best possible input for attribution, or that they beat a classifier trained directly on the images.</li>
+<li><b>Why it works is not settled.</b> Averaging gives a steadier reference, but it may also leave more of the image&rsquo;s own content in the artifact (Figure 4). We have not separated these two effects.</li>
+<li><b>Small images, few generators.</b> We used only CIFAR-10 and four generators. The <i>k</i> and direction studies used three sources.</li>
+<li><b>Unequal classes.</b> DDPM has 25,000 images and the other generators have 100,000.</li>
+<li><b>Clean, closed setting.</b> We did not test compressed or resized images, or generators that were never seen in training.</li>
+</ul>
+
+<h3>Future work</h3>
+<p>The next steps follow from these limits: design a test that separates reference quality from image content, check robustness to editing, and try unseen generators. We would also like to add more model families (BigGAN, VAE-BM, GLOW, LSGM) and face datasets with larger images (CelebA, CelebA-HQ, FFHQ).</p>
+
+<div class="box"><p><b>Take-away.</b> To see how something deviates from &ldquo;normal&rdquo;, it helps to have a good picture of normal. For artifact-based attribution in our experiments, a few neighbors gave a better picture than one.</p></div>
+
+<h2 id="refs">References</h2>
+<ol class="refs">
+<li>H. J. Song, M. Khayatkhoei, W. AbdAlmageed. <a href="https://arxiv.org/abs/2402.10401">ManiFPT: Defining and Analyzing Fingerprints of Generative Models</a>. CVPR 2024.</li>
+<li>R. Durall, M. Keuper, J. Keuper. Watch Your Up-Convolution: CNN Based Generative Deep Neural Networks Are Failing to Reproduce Spectral Distributions. CVPR 2020.</li>
+<li>N. Yu, L. Davis, M. Fritz. <a href="https://arxiv.org/abs/1811.08180">Attributing Fake Images to GANs: Learning and Analyzing GAN Fingerprints</a>. ICCV 2019.</li>
+<li>S.-Y. Wang, O. Wang, R. Zhang, A. Owens, A. A. Efros. CNN-Generated Images Are Surprisingly Easy to Spot&hellip; for Now. CVPR 2020.</li>
+<li>Y. Wen, J. Kirchenbauer, J. Geiping, T. Goldstein. <a href="https://arxiv.org/abs/2305.20030">Tree-Ring Watermarks: Fingerprints for Diffusion Images that are Invisible and Robust</a>. NeurIPS 2023.</li>
+<li>C. Kim, K. Min, M. Patel, S. Cheng, Y. Yang. <a href="https://arxiv.org/abs/2306.04744">WOUAF: Weight Modulation for User Attribution and Fingerprinting in Text-to-Image Diffusion Models</a>. CVPR 2024.</li>
+<li>A. Krizhevsky. Learning Multiple Layers of Features from Tiny Images (CIFAR-10). Technical report, 2009.</li>
+<li>Z. Xiao, K. Kreis, A. Vahdat. <a href="https://arxiv.org/abs/2112.07804">Tackling the Generative Learning Trilemma with Denoising Diffusion GANs</a> (DDGAN). ICLR 2022. <a href="https://github.com/NVlabs/denoising-diffusion-gan">Model</a>.</li>
+<li>T. Karras, M. Aittala, J. Hellsten, S. Laine, J. Lehtinen, T. Aila. Training Generative Adversarial Networks with Limited Data (StyleGAN2-ADA). NeurIPS 2020. <a href="https://github.com/NVlabs/stylegan2-ada-pytorch">Model</a>.</li>
+<li>A. Vahdat, J. Kautz. NVAE: A Deep Hierarchical Variational Autoencoder. NeurIPS 2020. <a href="https://github.com/NVlabs/NVAE">Model</a>.</li>
+<li>J. Ho, A. Jain, P. Abbeel. Denoising Diffusion Probabilistic Models (DDPM). NeurIPS 2020. <a href="https://github.com/pesser/pytorch_diffusion">PyTorch model</a>.</li>
+<li>K. He, X. Zhang, S. Ren, J. Sun. Deep Residual Learning for Image Recognition. CVPR 2016.</li>
+<li>L. van der Maaten, G. Hinton. Visualizing Data using t-SNE. JMLR 2008.</li>
+</ol>
+
+<p style="font-size:.8em;color:var(--mut)">Reproducibility notes. The main protocol was fixed in writing before testing, and later runs were added as dated amendments. NVAE was sampled in fp32 at temperature 0.6. One run (ours, seed 1) was resumed from a checkpoint after an interruption. All figures were made by the author from this project&rsquo;s own data.</p>
+
+</main>
+<script>
+(function(){
+var cv=document.getElementById('cv'),g=cv.getContext('2d'),K=document.getElementById('k'),W;
+var f=function(x){return .22*Math.sin(2.2*x)},N=60,S=.09;
+function gauss(){return Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(6.2832*Math.random())}
+function world(){
+  var p=[],i,x,t0=(Math.random()-.5)*1.2,s;
+  for(i=0;i<N;i++){x=(Math.random()-.5)*4;p.push([x,f(x)+S*gauss()])}
+  s=.22*2.2*Math.cos(2.2*t0);var n=Math.hypot(s,1),q=[t0,f(t0)];
+  return{p:p,q:q,g:[q[0]-s/n*.55,q[1]+1/n*.55]}
+}
+function est(w,k){
+  var a=w.p.slice().sort(function(u,v){return Math.hypot(u[0]-w.g[0],u[1]-w.g[1])-Math.hypot(v[0]-w.g[0],v[1]-w.g[1])}).slice(0,k);
+  var m=[0,0];a.forEach(function(u){m[0]+=u[0]/k;m[1]+=u[1]/k});
+  var u=[w.g[0]-m[0],w.g[1]-m[1]],v=[w.g[0]-w.q[0],w.g[1]-w.q[1]];
+  var c=(u[0]*v[0]+u[1]*v[1])/Math.hypot(u[0],u[1])/Math.hypot(v[0],v[1]);
+  return{a:a,m:m,e:Math.acos(Math.min(1,Math.max(-1,c)))*57.2958}
+}
+var many=[];for(var i=0;i<400;i++)many.push(world());
+function X(x){return 700+x*350}function Y(y){return 420-y*350}
+function dot(p,r,c){g.beginPath();g.arc(X(p[0]),Y(p[1]),r,0,7);g.fillStyle=c;g.fill()}
+function arrow(a,b,c,dash){
+  g.strokeStyle=c;g.fillStyle=c;g.lineWidth=6;g.setLineDash(dash?[16,12]:[]);g.beginPath();g.moveTo(X(a[0]),Y(a[1]));g.lineTo(X(b[0]),Y(b[1]));g.stroke();g.setLineDash([]);
+}
+function draw(){
+  var k=+K.value,r=est(W,k);g.clearRect(0,0,1400,700);
+  g.strokeStyle='#c3c8d0';g.lineWidth=4;g.beginPath();for(var x=-2;x<=2;x+=.02)g.lineTo(X(x),Y(f(x)));g.stroke();
+  W.p.forEach(function(p){dot(p,9,'#8a8f98')});
+  r.a.forEach(function(p){g.beginPath();g.arc(X(p[0]),Y(p[1]),17,0,7);g.strokeStyle='#d97706';g.lineWidth=4;g.stroke()});
+  arrow(W.q,W.g,'#2e9e44',true);arrow(r.m,W.g,'#2a78d6');dot(r.m,13,'#2a78d6');dot(W.g,14,'#000');
+  g.fillStyle='#1c1e21';g.font='30px Georgia';g.fillText('generated image',X(W.g[0])+26,Y(W.g[1])+6);g.fillStyle='#5f6368';g.fillText('manifold of real images',1060,660);
+  document.getElementById('kv').textContent=k;document.getElementById('now').textContent=r.e.toFixed(1)+'°';
+  var s=0;many.forEach(function(w){s+=est(w,k).e});document.getElementById('avg').textContent=(s/many.length).toFixed(1)+'°';
+}
+K.oninput=draw;document.getElementById('re').onclick=function(){W=world();draw()};W=world();draw();
+})();
+</script>
+</body>
+</html>
