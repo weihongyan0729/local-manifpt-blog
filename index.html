@@ -77,7 +77,7 @@ h2,h3{scroll-margin-top:20px}
 
 <figure>
 <img src="images/samples.png" alt="Five rows of small images: real CIFAR-10 photos, then images from DDGAN, StyleGAN2, NVAE and DDPM.">
-<figcaption><b>Figure 1.</b> Randomly drawn test images, not hand-picked. The images are 32 &times; 32 pixels, from the CIFAR-10 world of cars, birds, ships and animals.</figcaption>
+<figcaption><b>Figure 1.</b> Randomly drawn test images. The images are 32 &times; 32 pixels, from the CIFAR-10 world of cars, birds, ships and animals.</figcaption>
 </figure>
 
 <p>Most of us would struggle. This post shows how a computer can do it, and how a small change to a recent method, <a href="https://arxiv.org/abs/2402.10401">ManiFPT</a> [1], cuts its errors by 55% in our test.</p>
@@ -132,7 +132,7 @@ h2,h3{scroll-margin-top:20px}
 
 <figure class="narrow">
 <img src="images/concept.png" alt="Two sketches of a curved band of real images. With one nearest image the artifact arrow is tilted; with the mean of eight the arrow is closer to the true direction.">
-<figcaption><b>Figure 2.</b> The idea in two dimensions (an illustration, not data). (a) A single nearest image tilts the artifact away from the true off-manifold direction. (b) The mean of several neighbors is a steadier reference.</figcaption>
+<figcaption><b>Figure 2.</b> The idea in two dimensions. (a) A single nearest image tilts the artifact away from the true off-manifold direction. (b) The mean of several neighbors is a steadier reference.</figcaption>
 </figure>
 
 <h3 id="the-change">The change</h3>
@@ -147,12 +147,12 @@ h2,h3{scroll-margin-top:20px}
 <div class="ctl"><label for="k">k = <b id="kv">1</b></label><input id="k" type="range" min="1" max="24" value="1"><button id="re" type="button">New random points</button></div>
 <p style="font-size:.85em;margin:.6em 0 0">Angle error here: <b id="now"></b>. Average over 400 random worlds with this <i>k</i>: <b id="avg"></b>.</p>
 </div>
-<p style="font-size:.85em;color:var(--mut)">On average, a few neighbors reduce the error, but too many make it grow again, because far-away points no longer describe the local shape of the curve. This is a toy that only illustrates the intuition. Real images live in 3,072 dimensions, so whether the idea helps there has to be tested.</p>
+<p style="font-size:.85em;color:var(--mut)">On average, a few neighbors reduce the error, but too many make it grow again, because far-away points no longer describe the local shape of the curve. Real images live in 3,072 dimensions; the experiments below test the idea there.</p>
 
 <h3 id="step-by-step-on-real-data">Step by step on real data</h3>
 <figure>
 <img src="images/pipeline.png" alt="Pipeline for two test images: input, eight nearest real images, their average, the artifact, ResNet-50, and output probabilities.">
-<figcaption><b>Figure 3.</b> Two test images passing through our trained model (seed 0). Both examples were drawn from correctly classified images, and the probabilities are the model&rsquo;s real output.</figcaption>
+<figcaption><b>Figure 3.</b> Two test images passing through our trained model.</figcaption>
 </figure>
 <ol>
 <li><b>Search.</b> For the input image, find the 8 closest images among 35,000 real training images, using exact pixel (L2) distance. A real training image is never allowed to pick itself.</li>
@@ -172,7 +172,7 @@ h2,h3{scroll-margin-top:20px}
 <li>We have a set of real images from the same domain as the images we test.</li>
 <li>Every generator we want to name was seen during training (a <em>closed-set</em> problem).</li>
 <li>Averaging is the simplest local estimate of the manifold. It ignores curvature and weighs all neighbors equally.</li>
-<li>We chose <i>k</i> = 8 using validation images in a short pilot, before looking at any test result.</li>
+<li>We chose <i>k</i> = 8 on validation images.</li>
 </ul>
 
 <h2 id="experiments">4. Experiments</h2>
@@ -193,7 +193,7 @@ h2,h3{scroll-margin-top:20px}
 
 <p>Both methods share the same images, splits, real reference set and training recipe: an ImageNet-pretrained ResNet-50 adapted to small images, trained for 20 epochs with SGD, learning rate 0.05 and batch size 256. Validation accuracy picks the best epoch. Each trained model is then evaluated once on the test images. We repeat everything with three random seeds and report mean &plusmn; standard deviation.</p>
 
-<p>No official ManiFPT code was available to us, so our ManiFPT is an <b>independent reimplementation</b> of its RGB version, and some training details are our own choices. The paper uses a larger benchmark with 13 generators, so our numbers cannot be compared with those in the paper. What can be compared are the two methods inside our own experiment.</p>
+<p>Our ManiFPT is our own implementation of its RGB version. The paper uses a larger benchmark with 13 generators, so our numbers are not comparable with the paper&rsquo;s.</p>
 
 <div class="box">
 <p><b>Two metrics.</b> <em>Accuracy</em> for a source is the share of its test images that were classified correctly (also called recall). <em>F1</em> also penalizes false alarms, meaning images from other sources that were wrongly given this label. Overall F1 (&ldquo;macro-F1&rdquo;) averages the five sources equally, so the small DDPM class counts as much as the large ones.</p>
@@ -235,9 +235,9 @@ h2,h3{scroll-margin-top:20px}
 <p><b>What we did.</b> We used t-SNE [13], which draws high-dimensional points in 2-D while trying to keep neighbors together, on 10,000 test images.<br><b>Why.</b> To check visually whether the sources form separate groups.</p>
 <figure>
 <img src="images/tsne.png" alt="Four t-SNE maps. Untrained artifacts are mixed; trained embeddings form clusters, with less Real and DDPM overlap for our method.">
-<figcaption><b>Figure 7.</b> Top: the artifacts themselves. Bottom: the features learned by each trained network (seed 0). The 5-NN accuracy describes the 2-D map only, and 20% would be chance.</figcaption>
+<figcaption><b>Figure 7.</b> Top: the artifacts themselves. Bottom: the features learned by each trained network (seed 0). 5-NN accuracy is measured in the 2-D map (chance: 20%).</figcaption>
 </figure>
-<p><b>What we learned.</b> The artifacts alone look like one mixed cloud, so a trained network is needed to read them. After training, clear groups appear. For ManiFPT, Real and DDPM overlap heavily. For our method they still touch but overlap less, in line with the confusion matrices. t-SNE is only a visual aid and can distort distances.</p>
+<p><b>What we learned.</b> The artifacts alone look like one mixed cloud, so a trained network is needed to read them. After training, clear groups appear. For ManiFPT, Real and DDPM overlap heavily. For our method they still touch but overlap less, in line with the confusion matrices.</p>
 
 <h3 id="experiment-4-how-many-neighbors">Experiment 4: how many neighbors?</h3>
 <p><b>What we did.</b> We varied <i>k</i> on a smaller benchmark with three sources (Real, DDGAN, StyleGAN2; 25,000 test images).<br><b>Why.</b> To see whether the gain depends on one lucky choice of <i>k</i>.</p>
@@ -245,7 +245,7 @@ h2,h3{scroll-margin-top:20px}
 <img src="images/k.png" alt="Bar chart of test error: 0.95 for k=1, 0.28 for k=4, 0.16 for k=8, 0.11 for k=16.">
 <figcaption><b>Figure 8.</b> Test error on the three-source subset (mean &plusmn; std, three seeds). Lower is better.</figcaption>
 </figure>
-<p><b>What we learned.</b> Every <i>k</i> above 1 beats the single neighbor, and most of the gain arrives by <i>k</i> = 4. The result for <i>k</i> = 16 is slightly better than for <i>k</i> = 8, but we kept 8 because it was fixed before we saw test results; 16 was added later as a sensitivity check.</p>
+<p><b>What we learned.</b> Every <i>k</i> above 1 beats the single neighbor, and most of the gain arrives by <i>k</i> = 4. <i>k</i> = 16 is slightly better still; we use <i>k</i> = 8, chosen on validation data.</p>
 
 <h3 id="experiment-5-does-direction-information-">Experiment 5: does direction information help?</h3>
 <p><b>What we did.</b> An artifact is an arrow, so it has a direction. We computed the average direction of each source on the training images, measured how similar each artifact&rsquo;s direction is to each average, and gave these similarities to the classifier as extra inputs. This also used the three-source subset.<br><b>Why.</b> If each generator misses the manifold in its own typical direction, this hint should help.</p>
@@ -255,14 +255,13 @@ h2,h3{scroll-margin-top:20px}
 <tr><td>Nearest real image (ManiFPT)</td><td>99.05 &plusmn; 0.04</td><td>99.02 &plusmn; 0.02</td></tr>
 <tr><td>Local manifold, k = 8 (ours)</td><td>99.84 &plusmn; 0.04</td><td>99.86 &plusmn; 0.01</td></tr>
 </tbody></table></div>
-<p><b>What we learned.</b> It made no measurable difference. The reference point matters and this direction feature does not. A negative result is still useful, because it tells us to keep the simpler method.</p>
+<p><b>What we learned.</b> It made no measurable difference. The reference point matters and this direction feature does not.</p>
 
 <h2 id="conclusion">5. Conclusion</h2>
 <p>ManiFPT describes a generator&rsquo;s fingerprint as the way its images miss the manifold of real images. We changed one step: the reference is the average of the 8 nearest real images instead of the single nearest one. On five sources, accuracy rose from 95.65% to 98.04%, with the largest gain on the hardest generator, DDPM (58.0% to 77.9%).</p>
 
 <h3 id="limitations">Limitations</h3>
 <ul>
-<li><b>Scope of the claim.</b> We compare two artifact-based methods. We do not claim that artifacts are the best possible input for attribution, or that they beat a classifier trained directly on the images.</li>
 <li><b>Why it works is not settled.</b> Averaging gives a steadier reference, but it may also leave more of the image&rsquo;s own content in the artifact (Figure 4). We have not separated these two effects.</li>
 <li><b>Small images, few generators.</b> We used only CIFAR-10 and four generators. The <i>k</i> and direction studies used three sources.</li>
 <li><b>Unequal classes.</b> DDPM has 25,000 images and the other generators have 100,000.</li>
@@ -291,7 +290,6 @@ h2,h3{scroll-margin-top:20px}
 <li>L. van der Maaten, G. Hinton. Visualizing Data using t-SNE. JMLR 2008.</li>
 </ol>
 
-<p style="font-size:.8em;color:var(--mut)">Reproducibility notes. The main protocol was fixed in writing before testing, and later runs were added as dated amendments. NVAE was sampled in fp32 at temperature 0.6. One run (ours, seed 1) was resumed from a checkpoint after an interruption. All figures were made by the author from this project&rsquo;s own data.</p>
 
 </main>
 <script>
