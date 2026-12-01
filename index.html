@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Which AI Made This Image?</title>
+<title>Finding Which AI Made an Image</title>
 <meta name="description" content="Tracing generated images back to the model that made them, with a local estimate of the real-image manifold.">
 <style>
 :root{--ink:#1c1e21;--mut:#5f6368;--line:#e2e5ea;--blue:#1f5fae;--soft:#f4f6fa}
@@ -66,23 +66,22 @@ h2,h3{scroll-margin-top:20px}
 </style>
 </head>
 <body>
-<nav id="toc" aria-label="Contents"><details open><summary>Contents</summary><ul><li><a href="#problem">1. The problem</a><ul><li><a href="#a-one-minute-tour-of-the-generators">A one-minute tour of the generators</a></li></ul></li><li><a href="#related">2. Related work</a><ul><li><a href="#frequency-and-statistics">Frequency and statistics</a></li><li><a href="#learned-features">Learned features</a></li><li><a href="#active-fingerprinting">Active fingerprinting</a></li><li><a href="#manifold-based-attribution">Manifold-based attribution</a></li><li><a href="#what-is-different-in-our-project">What is different in our project</a></li></ul></li><li><a href="#method">3. Our approach</a><ul><li><a href="#why-one-neighbor-is-a-noisy-reference">Why one neighbor is a noisy reference</a></li><li><a href="#the-change">The change</a></li><li><a href="#try-it">Try it</a></li><li><a href="#step-by-step-on-real-data">Step by step on real data</a></li><li><a href="#what-the-two-artifacts-look-like">What the two artifacts look like</a></li><li><a href="#assumptions-and-design-choices">Assumptions and design choices</a></li></ul></li><li><a href="#experiments">4. Experiments</a><ul><li><a href="#data-and-setup">Data and setup</a></li><li><a href="#experiment-1-does-the-local-manifold-hel">Exp. 1: does the local manifold help?</a></li><li><a href="#experiment-2-where-do-the-remaining-mist">Exp. 2: where do the remaining mistakes happen?</a></li><li><a href="#experiment-3-can-we-see-the-fingerprints">Exp. 3: can we see the fingerprints?</a></li><li><a href="#experiment-4-how-many-neighbors">Exp. 4: how many neighbors?</a></li><li><a href="#experiment-5-does-direction-information-">Exp. 5: does direction information help?</a></li></ul></li><li><a href="#conclusion">5. Conclusion</a><ul><li><a href="#limitations">Limitations</a></li><li><a href="#future-work">Future work</a></li></ul></li><li><a href="#refs">References</a></li></ul></details></nav>
+<nav id="toc" aria-label="Contents"><details open><summary>Contents</summary><ul><li><a href="#problem">1. The problem</a><ul><li><a href="#a-one-minute-tour-of-the-generators">The four generators</a></li></ul></li><li><a href="#related">2. Related work</a><ul><li><a href="#frequency-and-statistics">Frequency and statistics</a></li><li><a href="#learned-features">Learned features</a></li><li><a href="#active-fingerprinting">Active fingerprinting</a></li><li><a href="#manifold-based-attribution">Manifold-based attribution</a></li><li><a href="#what-is-different-in-our-project">What is different in our project</a></li></ul></li><li><a href="#method">3. Our approach</a><ul><li><a href="#why-one-neighbor-is-a-noisy-reference">Why one neighbor is a noisy reference</a></li><li><a href="#the-change">The change</a></li><li><a href="#try-it">Try it</a></li><li><a href="#step-by-step-on-real-data">Step by step on real data</a></li><li><a href="#what-the-two-artifacts-look-like">What the two artifacts look like</a></li><li><a href="#assumptions-and-design-choices">Assumptions and design choices</a></li></ul></li><li><a href="#experiments">4. Experiments</a><ul><li><a href="#data-and-setup">Data and setup</a></li><li><a href="#experiment-1-does-the-local-manifold-hel">Exp. 1: local manifold vs. nearest image</a></li><li><a href="#experiment-2-where-do-the-remaining-mist">Exp. 2: where the remaining errors are</a></li><li><a href="#experiment-3-can-we-see-the-fingerprints">Exp. 3: visualizing the fingerprints</a></li><li><a href="#experiment-4-how-many-neighbors">Exp. 4: number of neighbors</a></li><li><a href="#experiment-5-does-direction-information-">Exp. 5: adding direction information</a></li></ul></li><li><a href="#conclusion">5. Conclusion</a><ul><li><a href="#limitations">Limitations</a></li><li><a href="#future-work">Future work</a></li></ul></li><li><a href="#refs">References</a></li></ul></details></nav>
 <main>
 
-<h1>Which AI Made This Image?</h1>
-<p class="sub">Every image generator leaves small traces behind. Measuring them against a neighborhood of real images, instead of a single one, makes them easier to read.</p>
-<p class="by">Hongyan Wei &middot; November 2026 &middot; Final project, Deep Representation Learning</p>
+<h1>Finding Which AI Made an Image</h1>
+<p class="by">Hongyan Wei, YinHong Qin &middot; Final project, Fingerprinting AI-Generated Images using LocalManifold</p>
 
-<p>Look at the five rows below. One row holds real photographs. Each of the other four was produced by a different AI model. If the labels were hidden, could you tell which is which?</p>
+<p>The five rows below show one row of real photographs and four rows made by four different AI models.</p>
 
 <figure>
 <img src="images/samples.png" alt="Five rows of small images: real CIFAR-10 photos, then images from DDGAN, StyleGAN2, NVAE and DDPM.">
 <figcaption><b>Figure 1.</b> Randomly drawn test images. The images are 32 &times; 32 pixels, from the CIFAR-10 world of cars, birds, ships and animals.</figcaption>
 </figure>
 
-<p>Most of us would struggle. This post shows how a computer can do it, and how a small change to a recent method, <a href="https://arxiv.org/abs/2402.10401">ManiFPT</a> [1], cuts its errors by 55% in our test.</p>
+<p>The differences are hard to see by eye. This post shows how a computer tells the sources apart, and how a small change to a recent method, <a href="https://arxiv.org/abs/2402.10401">ManiFPT</a> [1], cuts its errors by 55% in our test.</p>
 
-<h2 id="problem">1. The problem: not only &ldquo;is it fake?&rdquo; but &ldquo;who made it?&rdquo;</h2>
+<h2 id="problem">1. The problem: finding which model made an image</h2>
 
 <p>Modern generators produce images that people easily mistake for photographs. That creates a practical question for journalists, courts and artists. A detector that answers &ldquo;real or fake&rdquo; is useful, but knowing <em>which model</em> made an image tells you more. It can help trace the origin of misinformation, check authenticity, and support copyright claims.</p>
 
@@ -93,7 +92,7 @@ h2,h3{scroll-margin-top:20px}
 <p><b>Output:</b> a probability for each possible source. Here the sources are <em>Real, DDGAN, StyleGAN2, NVAE</em> and <em>DDPM</em>. The answer &ldquo;Real&rdquo; means the image was not generated. Any other answer means it is fake and names the generator.</p>
 </div>
 
-<h3 id="a-one-minute-tour-of-the-generators">A one-minute tour of the generators</h3>
+<h3 id="a-one-minute-tour-of-the-generators">The four generators</h3>
 <p>Our four generators work in quite different ways, which is why they may leave different traces:</p>
 <ul>
 <li><b>GAN</b> (StyleGAN2 [9]). Two networks compete. A forger draws images, a critic tries to catch them, and both improve.</li>
@@ -128,7 +127,7 @@ h2,h3{scroll-margin-top:20px}
 <h3 id="why-one-neighbor-is-a-noisy-reference">Why one neighbor is a noisy reference</h3>
 <p>Let <i>x</i> be an image and <i>x</i>* its nearest real image. ManiFPT&rsquo;s artifact is</p>
 <p class="eq"><i>a</i> = <i>x</i> &minus; <i>x</i>*</p>
-<p>But <i>x</i>* is a particular photo with its own pose, color and background. When we subtract it, its private content leaks into the artifact. We wanted to know how the <em>generator</em> missed the manifold, and we also get &ldquo;this neighbor happened to contain an ostrich&rdquo;.</p>
+<p>But <i>x</i>* is a particular photo with its own pose, color and background. When we subtract it, its private content leaks into the artifact. The artifact then mixes the generator&rsquo;s error with content from that one photo.</p>
 
 <figure class="narrow">
 <img src="images/concept.png" alt="Two sketches of a curved band of real images. With one nearest image the artifact arrow is tilted; with the mean of eight the arrow is closer to the true direction.">
@@ -199,7 +198,7 @@ h2,h3{scroll-margin-top:20px}
 <p><b>Two metrics.</b> <em>Accuracy</em> for a source is the share of its test images that were classified correctly (also called recall). <em>F1</em> also penalizes false alarms, meaning images from other sources that were wrongly given this label. Overall F1 (&ldquo;macro-F1&rdquo;) averages the five sources equally, so the small DDPM class counts as much as the large ones.</p>
 </div>
 
-<h3 id="experiment-1-does-the-local-manifold-hel">Experiment 1: does the local manifold help?</h3>
+<h3 id="experiment-1-does-the-local-manifold-hel">Experiment 1: local manifold vs. nearest image</h3>
 <p><b>What we did.</b> We trained both methods on all five sources.<br><b>Why.</b> This is the central question of the project.</p>
 
 <div class="wide"><table>
@@ -223,7 +222,7 @@ h2,h3{scroll-margin-top:20px}
 
 <p><b>What we learned.</b> Accuracy and F1 rise for every source. The overall error drops from 4.35% to 1.96%, which is 55% fewer mistakes. The results also vary less between seeds: the spread of overall accuracy falls from 0.48 to 0.03.</p>
 
-<h3 id="experiment-2-where-do-the-remaining-mist">Experiment 2: where do the remaining mistakes happen?</h3>
+<h3 id="experiment-2-where-do-the-remaining-mist">Experiment 2: where the remaining errors are</h3>
 <p><b>What we did.</b> We counted which sources get confused with which.<br><b>Why.</b> One accuracy number hides the pattern.</p>
 <figure>
 <img src="images/confusion.png" alt="Confusion matrices for ManiFPT and our method. DDPM images mistaken for real fall from 36.2 to 22.5 percent.">
@@ -231,7 +230,7 @@ h2,h3{scroll-margin-top:20px}
 </figure>
 <p><b>What we learned.</b> The sources other than Real and DDPM are nearly solved. For our method, 671 of 740 mistakes (seed 0) are between Real and DDPM. Mostly, DDPM images pass as real: 36.2% for ManiFPT and 22.5% for ours. One explanation would be that DDPM images lie closer to the real manifold, but DDPM is also our smallest class, so this experiment cannot separate the two causes.</p>
 
-<h3 id="experiment-3-can-we-see-the-fingerprints">Experiment 3: can we see the fingerprints?</h3>
+<h3 id="experiment-3-can-we-see-the-fingerprints">Experiment 3: visualizing the fingerprints</h3>
 <p><b>What we did.</b> We used t-SNE [13], which draws high-dimensional points in 2-D while trying to keep neighbors together, on 10,000 test images.<br><b>Why.</b> To check visually whether the sources form separate groups.</p>
 <figure>
 <img src="images/tsne.png" alt="Four t-SNE maps. Untrained artifacts are mixed; trained embeddings form clusters, with less Real and DDPM overlap for our method.">
@@ -239,7 +238,7 @@ h2,h3{scroll-margin-top:20px}
 </figure>
 <p><b>What we learned.</b> The artifacts alone look like one mixed cloud, so a trained network is needed to read them. After training, clear groups appear. For ManiFPT, Real and DDPM overlap heavily. For our method they still touch but overlap less, in line with the confusion matrices.</p>
 
-<h3 id="experiment-4-how-many-neighbors">Experiment 4: how many neighbors?</h3>
+<h3 id="experiment-4-how-many-neighbors">Experiment 4: number of neighbors</h3>
 <p><b>What we did.</b> We varied <i>k</i> on a smaller benchmark with three sources (Real, DDGAN, StyleGAN2; 25,000 test images).<br><b>Why.</b> To see whether the gain depends on one lucky choice of <i>k</i>.</p>
 <figure class="narrow">
 <img src="images/k.png" alt="Bar chart of test error: 0.95 for k=1, 0.28 for k=4, 0.16 for k=8, 0.11 for k=16.">
@@ -247,7 +246,7 @@ h2,h3{scroll-margin-top:20px}
 </figure>
 <p><b>What we learned.</b> Every <i>k</i> above 1 beats the single neighbor, and most of the gain arrives by <i>k</i> = 4. <i>k</i> = 16 is slightly better still; we use <i>k</i> = 8, chosen on validation data.</p>
 
-<h3 id="experiment-5-does-direction-information-">Experiment 5: does direction information help?</h3>
+<h3 id="experiment-5-does-direction-information-">Experiment 5: adding direction information</h3>
 <p><b>What we did.</b> An artifact is an arrow, so it has a direction. We computed the average direction of each source on the training images, measured how similar each artifact&rsquo;s direction is to each average, and gave these similarities to the classifier as extra inputs. This also used the three-source subset.<br><b>Why.</b> If each generator misses the manifold in its own typical direction, this hint should help.</p>
 <div class="wide"><table>
 <thead><tr><th>Reference point</th><th>Without direction</th><th>With direction</th></tr></thead>
